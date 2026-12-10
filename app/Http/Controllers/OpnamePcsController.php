@@ -45,6 +45,7 @@ class OpnamePcsController extends Controller
                     'a.opname_code',
                     'a.qr_code',
                     'a.qr_code_desc',
+                    'a.article',
                     'a.qty',
                     'a.unit',
                     'a.grade',
@@ -318,13 +319,33 @@ class OpnamePcsController extends Controller
 
             // Ekstrak info dari barcode jika format teks pemisah '!'
             $wo_no = null;
+            $reqArticle = $request->json('article') ?? $request->input('article');
+            $article = (!empty($reqArticle) && trim((string)$reqArticle) !== '-') ? trim((string)$reqArticle) : null;
             $reqColor = $request->json('color') ?? $request->input('color');
             $color = (!empty($reqColor) && $reqColor !== '-' && !is_numeric($reqColor) && !preg_match('/^[A-Z]?\d{4}\//i', $reqColor) && !preg_match('/^\d{2}-[A-Z]-\d+/i', $reqColor)) ? $reqColor : null;
             $sourceStr = !empty($qr_code_desc) ? $qr_code_desc : $qr_code;
             if (strpos($sourceStr, '!') !== false) {
                 $parts = explode('!', $sourceStr);
-                if (isset($parts[1]) && !empty(trim($parts[1]))) {
+                $woIdx = null;
+                foreach ($parts as $pIdx => $pVal) {
+                    $pTrim = trim($pVal);
+                    if ($pTrim !== '' && (preg_match('/^[DP]\d{4}\/\d{4,6}[A-Z]?$/i', $pTrim) || preg_match('/^\d{2}-[A-Z]-\d{6}$/i', $pTrim))) {
+                        $woIdx = $pIdx;
+                        $wo_no = strtoupper($pTrim);
+                        break;
+                    }
+                }
+                if ($wo_no === null && isset($parts[1]) && !empty(trim($parts[1]))) {
                     $wo_no = trim($parts[1]);
+                }
+                if (empty($article)) {
+                    $artIdx = ($woIdx !== null) ? ($woIdx + 1) : 2;
+                    if (isset($parts[$artIdx])) {
+                        $rawArt = trim($parts[$artIdx]);
+                        if ($rawArt !== '' && $rawArt !== '-') {
+                            $article = mb_substr($rawArt, 0, 255);
+                        }
+                    }
                 }
                 if (isset($parts[4]) && !empty(trim($parts[4])) && trim($parts[4]) !== '-') {
                     $rawColor = trim($parts[4]);
@@ -540,6 +561,7 @@ class OpnamePcsController extends Controller
                 'opname_code'        => $opname_code,
                 'qr_code'            => $db_qr_code,
                 'qr_code_desc'       => $qr_code_desc,
+                'article'            => $article,
                 'qty'                => (float)$qty,
                 'unit'               => $unit,
                 'grade'              => $db_grade,
