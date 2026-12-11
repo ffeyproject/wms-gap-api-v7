@@ -627,6 +627,181 @@ class OpnamePcsController extends Controller
     }
 
     /**
+     * Rescan barang yang sudah pernah di-opname untuk mengubah status menjadi STOCK (1) dan update article dari QR code
+     */
+    public function RescanUpdate(Request $request)
+    {
+        try {
+            DB::beginTransaction();
+
+            $qr_code      = $request->json('qr_code') ?? $request->input('qr_code');
+            $qr_code_desc = $request->json('qr_code_desc') ?? $request->input('qr_code_desc');
+            $locs_code    = $request->json('locs_code') ?? $request->input('locs_code');
+            $reqArticle   = $request->json('article') ?? $request->input('article');
+            $updated_by   = $request->json('updated_by') ?? $request->input('updated_by') ?? $request->json('user_id') ?? $request->input('user_id') ?? 1;
+            if (!is_numeric($updated_by)) {
+                $updated_by = 1;
+            }
+
+            if (empty($qr_code)) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'qr_code wajib diisi!',
+                    'data'    => null,
+                ], 200);
+            }
+
+            $qr_code = trim(str_replace(["\r", "\n", "\0"], '', $qr_code));
+            $db_qr_code = mb_substr($qr_code, 0, 100);
+
+            $clean_gj_qr = $qr_code;
+            if (preg_match('/(INS2|INS|MKL)-\d+-\d+/i', $qr_code, $mClean)) {
+                $clean_gj_qr = strtoupper($mClean[0]);
+            } elseif (preg_match('/STK-\d+/i', $qr_code, $mStk)) {
+                $clean_gj_qr = strtoupper($mStk[0]);
+            }
+            $clean_gj_qr = mb_substr($clean_gj_qr, 0, 25);
+
+            $stock_id = 0;
+            if (preg_match('/STK-(\d+)/i', $qr_code, $stkMatches)) {
+                $stock_id = (int)$stkMatches[1];
+            }
+
+            // Ekstrak article & color otomatis dari QR Code format pemisah '!'
+            $sourceStr = !empty($qr_code_desc) ? $qr_code_desc : $qr_code;
+            $article = null;
+            $color = null;
+
+            if (strpos($sourceStr, '!') !== false) {
+                $parts = explode('!', $sourceStr);
+                $woIdx = null;
+                foreach ($parts as $pIdx => $pVal) {
+                    $pTrim = trim($pVal);
+                    if ($pTrim !== '' && (preg_match('/^[DP]\d{4}\/\d{4,6}[A-Z]?$/i', $pTrim) || preg_match('/^\d{2}-[A-Z]-\d{6}$/i', $pTrim))) {
+                        $woIdx = $pIdx;
+                        break;
+                    }
+                }
+                $artIdx = ($woIdx !== null) ? ($woIdx + 1) : 2;
+                if (isset($parts[$artIdx])) {
+                    $rawArt = trim($parts[$artIdx]);
+                    if ($rawArt !== '' && $rawArt !== '-') {
+                        $article = mb_substr($rawArt, 0, 255);
+                    }
+                }
+                if (isset($parts[4]) && !empty(trim($parts[4])) && trim($parts[4]) !== '-') {
+                    $pColor = trim($parts[4]);
+                    if (!is_numeric($pColor) && !preg_match('/^[A-Z]?\d{4}\//i', $pColor) && !preg_match('/^\d{2}-[A-Z]-\d+/i', $pColor)) {
+                        $color = mb_substr($pColor, 0, 255);
+                    }
+                }
+            }
+
+            if (empty($article) && !empty($reqArticle) && trim((string)$reqArticle) !== '-') {
+                $article = mb_substr(trim((string)$reqArticle), 0, 255);
+            }
+
+            // Cari data opname yang sudah pernah di-scan
+            $existing = DB::table('trn_gudang_jadi_opname_pcs')
+                ->where('qr_code', $db_qr_code)
+                ->orWhere('qr_code', $qr_code)
+                ->orWhere('qr_code', $clean_gj_qr)
+                ->orderBy('id', 'DESC')
+                ->first();
+
+            if (!$existing && $stock_id > 0) {
+                $existing = DB::table('trn_gudang_jadi_opname_pcs')
+                    ->where('id_trn_gudang_jadi', $stock_id)
+                    ->orderBy('id', 'DESC')
+                    ->first();
+            }
+
+            if (!$existing) {
+                $gjLookup = DB::table('trn_gudang_jadi')
+                    ->where('qr_code', $clean_gj_qr)
+                    ->orWhere('qr_code', $db_qr_code)
+                    ->first();
+                if ($gjLookup) {
+                    $existing = DB::table('trn_gudang_jadi_opname_pcs')
+                        ->where('id_trn_gudang_jadi', $gjLookup->id)
+                        ->orderBy('id', 'DESC')
+                        ->first();
+                }
+            }
+
+            if (!$existing) {
+                DB::rollBack();
+                return response()->json([
+                    'success'      => false,
+                    'is_not_found' => true,
+                    'message'      => 'Stock (' . $db_qr_code . ') belum pernah di-opname!',
+                    'data'         => null,
+                ], 200);
+            }
+
+            $now = time();
+            $updateOpname = [
+                'status'     => 1,
+                'updated_at' => $now,
+                'updated_by' => $updated_by,
+            ];
+            if (!empty($article)) {
+                $updateOpname['article'] = $article;
+            }
+            if (!empty($locs_code)) {
+                $updateOpname['locs_code'] = mb_substr(trim($locs_code), 0, 25);
+            }
+            if (!empty($qr_code_desc)) {
+                $updateOpname['qr_code_desc'] = $qr_code_desc;
+            }
+
+            DB::table('trn_gudang_jadi_opname_pcs')
+                ->where('id', $existing->id)
+                ->update($updateOpname);
+
+            $id_trn_gudang_jadi = $existing->id_trn_gudang_jadi ?: ($stock_id > 0 ? $stock_id : null);
+            if ($id_trn_gudang_jadi) {
+                $updateGj = [
+                    'status'     => 1, // STATUS_STOCK = 1
+                    'updated_at' => $now,
+                    'updated_by' => $updated_by,
+                ];
+                if (!empty($locs_code)) {
+                    $updateGj['locs_code'] = mb_substr(trim($locs_code), 0, 25);
+                }
+                if (!empty($color)) {
+                    $updateGj['color'] = $color;
+                }
+                if (!empty($qr_code_desc)) {
+                    $updateGj['qr_code_desc'] = $qr_code_desc;
+                }
+                DB::table('trn_gudang_jadi')
+                    ->where('id', $id_trn_gudang_jadi)
+                    ->update($updateGj);
+            }
+
+            $updatedRow = DB::table('trn_gudang_jadi_opname_pcs')->where('id', $existing->id)->first();
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Berhasil rescan! Status menjadi STOCK dan article terupdate.',
+                'data'    => $updatedRow,
+            ], 200);
+        } catch (\Throwable $th) {
+            DB::rollBack();
+            Log::error('OpnamePcsController RescanUpdate Error: ' . $th->getMessage() . "\n" . $th->getTraceAsString());
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal rescan opname pcs: ' . $th->getMessage(),
+                'data'    => null,
+            ], 200);
+        }
+    }
+
+    /**
      * Update data opname pcs & sinkronkan lokasi ke trn_gudang_jadi
      */
     public function Update(Request $request)

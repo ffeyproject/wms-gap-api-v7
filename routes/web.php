@@ -75,6 +75,7 @@ $router->group(['prefix' => 'v1'], function() use ($router) {
         $router->get('get-next-code', 'OpnamePcsController@GetNextOpnameCode');
         $router->post('get-next-code', 'OpnamePcsController@GetNextOpnameCode');
         $router->post('insert', 'OpnamePcsController@Insert');
+        $router->post('rescan-update', 'OpnamePcsController@RescanUpdate');
         $router->post('update', 'OpnamePcsController@Update');
         $router->post('delete', 'OpnamePcsController@Delete');
     });
